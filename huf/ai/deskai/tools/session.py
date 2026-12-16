@@ -169,7 +169,9 @@ def _error(message: str) -> dict[str, Any]:
 	return {"version": VERSION, "status": "error", "applied": False, "error": message}
 
 
-AUTHORING_TOOLS = frozenset({"deskai_propose_app_blueprint", "deskai_propose_studio_app_draft"})
+AUTHORING_TOOLS = frozenset(
+	{"deskai_propose_app_blueprint", "deskai_propose_studio_app_draft", "deskai_propose_studio_page"}
+)
 MAX_AUTHORING_PROPOSALS = 8
 _ROUNDS_TTL = 3600
 
@@ -372,7 +374,7 @@ def _proposal(
 	else:
 		review.pop("quality", None)
 		repair = {}
-	return {
+	proposal = {
 		**repair,
 		"version": VERSION,
 		"status": "proposed",
@@ -387,6 +389,12 @@ def _proposal(
 			"payload": {**payload, "approval_id": approval_id},
 		},
 	}
+	# Approval modes: the same confirm route runs on the user's behalf only when the mode allows it.
+	from huf.ai.deskai.modes import approval_modes
+
+	return approval_modes.maybe_auto_apply(
+		proposal, kind=kind, review=review, args=args, conversation_id=conversation_id
+	)
 
 
 def resolve_field(doctype: str, name: Any) -> str:
