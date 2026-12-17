@@ -50,9 +50,31 @@ Core MCP client logic is split across three files in `huf/ai/`:
 -   **`sync_mcp_server_tools(server_name)`** (`huf/ai/mcp_client.py:396`, whitelisted)
     Calls `session.list_tools()` over an MCP session, converts results to OpenAI tool format, writes them to `available_tools` (JSON cache) and upserts rows into the `tools` child table, then saves with `ignore_permissions=True` (documented as needed because non-admin users can trigger a sync) and commits via `commit_if_background()`.
 -   **`test_mcp_connection(server_name)`** (`huf/ai/mcp_client.py:505`, whitelisted)
-    Does a raw JSON-RPC `tools/list` POST with `requests` (not the MCP SDK) as a lightweight reachability check.
+    Opens an MCP session and completes the initialization handshake. Tool discovery runs only during sync.
 -   **`get_agent_mcp_servers(agent_name)`** / **`get_available_mcp_servers()`** (whitelisted) — list servers for the frontend.
 -   **`auto_sync_mcp_server_tools()`** (`huf/ai/mcp_client.py:661`, whitelisted) — hourly scheduled job, syncs servers where `enable_auto_sync=1` and `auto_sync_interval` hours have elapsed since `last_sync`. Registered in `huf/hooks.py:263`.
+
+### Large Streamable HTTP events
+
+With MCP SDK 2.3.0 or later, HUF sets a default limit of 5 MiB (5,242,880 bytes) per
+Streamable HTTP SSE event. A response to `tools/list` can exceed that limit even when the connection test
+succeeds. The same limit applies to other SSE responses on the session.
+
+To set a different limit for one server, add `huf_mcp_sse_event_limits` to the site's `site_config.json`. Use
+the exact MCP Server document name as the key and the maximum event size in bytes as the
+value. For example, this entry gives the server named `Large Catalog` an 8 MiB limit.
+
+```json
+{
+  "huf_mcp_sse_event_limits": {
+    "Large Catalog": 8388608
+  }
+}
+```
+
+HUF accepts whole numbers from 1,048,576 to 16,777,216 bytes. Use the smallest limit
+that accommodates the measured event. With an earlier SDK, unconfigured servers keep the SDK's
+limit and an explicit override requires an upgrade. Legacy SSE keeps its SDK behavior.
 
 ## Tool Loading Flow
 
@@ -93,6 +115,8 @@ This is a full authorization-code + PKCE (S256) implementation, org-level (one t
 -   **`handle_oauth_callback(server_name, code, state)`** (`huf/ai/mcp_oauth.py:151`, whitelisted, `allow_guest=False`) — invoked by `huf/www/mcp_oauth_callback.py` at the `/mcp-oauth-callback` route (registered in `huf/hooks.py:75`). Validates the cached state/user/site, exchanges the code for tokens, and calls `frappe.db.commit()` explicitly (required because Frappe rolls back GET requests to web pages by default).
 -   **`refresh_oauth_token(server_name)`** (`huf/ai/mcp_oauth.py:261`) and the hourly scheduled job **`auto_refresh_oauth_tokens()`** (`huf/ai/mcp_oauth.py:318`, registered in `huf/hooks.py:264`) — refresh tokens expiring within 65 minutes for all `enabled` + `oauth` + `Connected` servers.
 -   **`disconnect_oauth(server_name)`** — clears `oauth_access_token`/`oauth_refresh_token`/`oauth_token_expires_at` and resets `oauth_status` to `Not Connected`.
+
+Public OAuth clients can leave the client secret empty. The callback, token refresh, and Enterprise-Managed Authorization send the client secret only when it is stored. If the server has no refresh token, HUF marks the connection as `Token Expired` and requires a new connection.
 
 `mcp_connection_resolver.py` implements URL-first discovery per the MCP auth spec: probe the endpoint unauthenticated, parse the `WWW-Authenticate` challenge, fetch Protected Resource Metadata, fetch Authorization Server Metadata, and attempt Dynamic Client Registration — all without the admin needing to hand-enter endpoint URLs. Discovered values are cached in `oauth_metadata_json` and used as fallback in `_get_effective_oauth_config()` (`huf/ai/mcp_oauth.py:442`) when the corresponding manual `oauth_*` field is blank.
 
